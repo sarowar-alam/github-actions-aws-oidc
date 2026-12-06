@@ -12,15 +12,6 @@ jobs:
   whoami:
     runs-on: ubuntu-latest
     steps:
-      # Temporary: prints non-secret claims to debug the trust policy sub mismatch.
-      - name: Show OIDC claims
-        run: |
-          T=$(curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
-          p=$(echo "$T" | cut -d. -f2 | tr '_-' '/+')
-          while [ $(( ${#p} % 4 )) -ne 0 ]; do p="$p="; done
-          echo "$p" | base64 -d | jq '{sub, aud, ref, repository, event_name}'
-
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
