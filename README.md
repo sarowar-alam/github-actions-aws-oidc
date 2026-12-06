@@ -142,7 +142,7 @@ Notes:
 
 - Delete destroys the database instance and its data. There are no backups.
 - The NAT gateway, ALB and three instances are billed per hour while the stack exists; delete it when you are done.
-- The delete log lists any resource still carrying the project tags (the tagging API can lag a few minutes).
+- Delete ends by re-checking every resource type directly and fails the run if anything tagged `Project=bmi-tracker` is left; re-run delete to finish.
 - The pipeline needs the repo to be public, because the instances clone it anonymously.
 
 ## Troubleshooting

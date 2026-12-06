@@ -499,6 +499,32 @@ delete_volumes() {
   done
 }
 
+verify_clean() { # direct describe calls; the tagging API lags and still lists terminated resources
+  local left=0 name n alb tg
+  while IFS='|' read -r name n; do
+    if [[ "$n" != "0" ]]; then
+      log "LEFTOVER: $name x$n"
+      left=1
+    fi
+  done < <(
+    echo "instances|$(aws ec2 describe-instances --filters "${OWN[@]}" 'Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down' --query 'length(Reservations[].Instances[])' --output text)"
+    echo "volumes|$(aws ec2 describe-volumes --filters "${OWN[@]}" --query 'length(Volumes)' --output text)"
+    echo "nat gateways|$(aws ec2 describe-nat-gateways --filter "${OWN[@]}" 'Name=state,Values=pending,available,deleting' --query 'length(NatGateways)' --output text)"
+    echo "elastic IPs|$(aws ec2 describe-addresses --filters "${OWN[@]}" --query 'length(Addresses)' --output text)"
+    echo "security groups|$(aws ec2 describe-security-groups --filters "${OWN[@]}" --query 'length(SecurityGroups)' --output text)"
+    echo "internet gateways|$(aws ec2 describe-internet-gateways --filters "${OWN[@]}" --query 'length(InternetGateways)' --output text)"
+    echo "route tables|$(aws ec2 describe-route-tables --filters "${OWN[@]}" --query 'length(RouteTables)' --output text)"
+    echo "subnets|$(aws ec2 describe-subnets --filters "${OWN[@]}" --query 'length(Subnets)' --output text)"
+    echo "VPCs|$(aws ec2 describe-vpcs --filters "${OWN[@]}" --query 'length(Vpcs)' --output text)"
+    echo "DB password parameter|$(aws ssm describe-parameters --parameter-filters "Key=Name,Values=$DB_PASSWORD_PARAM" --query 'length(Parameters)' --output text)"
+  )
+  alb=$(find_alb)
+  if [[ -n "$alb" ]] && elb_owned "$alb"; then log "LEFTOVER: load balancer"; left=1; fi
+  tg=$(find_tg)
+  if [[ -n "$tg" ]] && elb_owned "$tg"; then log "LEFTOVER: target group"; left=1; fi
+  return $left
+}
+
 delete_all() {
   local vpc
   vpc=$(find_vpc)
@@ -517,10 +543,8 @@ delete_all() {
   delete_volumes
   aws ssm delete-parameter --name "$DB_PASSWORD_PARAM" > /dev/null 2>&1 || true
 
-  log "resources still carrying the project tags (tagging API can lag a few minutes):"
-  aws resourcegroupstaggingapi get-resources --tag-filters "Key=Project,Values=$PROJECT" "Key=ManagedBy,Values=$MANAGED_BY" \
-    --query 'ResourceTagMappingList[].ResourceARN' --output text >&2 || true
-  log "DELETED"
+  verify_clean || { log "delete finished with leftovers, re-run delete"; return 1; }
+  log "DELETED: nothing tagged $PROJECT remains"
 }
 
 case "$ACTION" in
