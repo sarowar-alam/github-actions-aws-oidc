@@ -1,0 +1,50 @@
+name: bmi-tracker-infra
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Create or delete the whole AWS stack
+        type: choice
+        required: true
+        default: create
+        options:
+          - create
+          - delete
+      confirm_delete:
+        description: Type bmi-tracker to confirm a delete (ignored for create)
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: bmi-tracker-infra
+  cancel-in-progress: false
+
+jobs:
+  infra:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Require confirmation for delete
+        if: inputs.action == 'delete' && inputs.confirm_delete != 'bmi-tracker'
+        run: |
+          echo "::error::Set confirm_delete to 'bmi-tracker' to run a delete."
+          exit 1
+
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Run ${{ inputs.action }}
+        env:
+          ACTION: ${{ inputs.action }}
+          REPO_URL: https://github.com/${{ github.repository }}.git
+        run: bash deploy/aws/infra.sh "$ACTION"

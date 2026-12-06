@@ -9,6 +9,7 @@ Authenticate GitHub Actions to AWS with OpenID Connect (OIDC). No long-lived AWS
 | IAM OIDC identity provider (`token.actions.githubusercontent.com`) | Done |
 | IAM role trusted by this repository (`main` branch only) | Done |
 | Pipeline [`oidc-test.yml`](.github/workflows/oidc-test.yml) assumes the role and runs `aws sts get-caller-identity` | Done, passing |
+| Pipeline [`infra.yml`](.github/workflows/infra.yml) creates or deletes the 3-tier BMI tracker stack in `ap-south-1` | Implemented |
 
 ## How it works
 
@@ -101,6 +102,49 @@ gh workflow run oidc-test.yml --ref main
 gh run watch
 ```
 
+## Pipeline: `infra.yml` (BMI tracker on AWS)
+
+Manual workflow (Actions -> bmi-tracker-infra -> Run workflow, from `main`) with an `action` input:
+
+- `create`: builds everything and deploys the app, then prints the site URL (ALB DNS name, HTTP) in the job summary.
+- `delete`: removes everything the pipeline created. Set `confirm_delete` to `bmi-tracker` or the run is refused.
+
+Both actions are idempotent. Running `create` twice converges on the same stack and redeploys the app; running `delete` twice, or after a half-finished `create`, finishes the cleanup. A `concurrency` group stops two runs from overlapping.
+
+```mermaid
+flowchart LR
+    U[Browser] -->|HTTP 80| ALB[ALB - public subnets 1a/1b]
+    ALB --> FE[frontend EC2 - nginx + React build]
+    FE -->|/api :3000| BE[backend EC2 - Node API]
+    BE -->|:5432| DB[(db EC2 - PostgreSQL)]
+    subgraph priv [Private subnet 1a]
+        FE
+        BE
+        DB
+    end
+    NAT[NAT gateway] -.outbound only.-> Internet
+    FE -.-> NAT
+    BE -.-> NAT
+    DB -.-> NAT
+```
+
+Created resources (all tagged `Project=bmi-tracker`, `ManagedBy=github-actions`): VPC `10.20.0.0/16`, two public subnets, one private subnet, internet gateway, NAT gateway + Elastic IP, route tables, two security groups, three `t3.small` Ubuntu 24.04 instances (fixed IPs `10.20.2.10/11/12`), target group, ALB, HTTP:80 listener, and the SSM SecureString `/bmi-tracker/db-password`.
+
+How it works:
+
+- Instances use the existing instance profile `batch15-SSM-role` (never created or deleted here). There is no SSH and no key pair; use Session Manager to get a shell.
+- The app is deployed with SSM Run Command: each instance clones this public repo at the run's commit SHA and runs [`deploy/scripts/<tier>.sh`](deploy/scripts), in the order db, backend, frontend.
+- The DB password is generated once and stored in SSM Parameter Store; the instances read it themselves, so it is never in the repo, the logs or the instance user data.
+- The app instances share one security group that allows traffic only from itself plus port 80 from the ALB group. They have no public IPs.
+- The pipeline finishes only after the target is healthy and `http://<alb-dns>/api/measurements` answers through the ALB.
+
+Notes:
+
+- Delete destroys the database instance and its data. There are no backups.
+- The NAT gateway, ALB and three instances are billed per hour while the stack exists; delete it when you are done.
+- The delete log lists any resource still carrying the project tags (the tagging API can lag a few minutes).
+- The pipeline needs the repo to be public, because the instances clone it anonymously.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
@@ -130,6 +174,6 @@ Print the claims a run actually presents (non-secret), as a temporary step befor
 
 ## Next steps
 
-- Replace `AdministratorAccess` with a least-privilege policy.
+- Replace `AdministratorAccess` with a least-privilege policy (EC2, ELB, SSM, `iam:PassRole` for `batch15-SSM-role`).
 - Move to the current major version of `aws-actions/configure-aws-credentials` (v4 runs on a deprecated Node.js 20 runtime).
 - Add real deployment pipelines that reuse the same role pattern.
